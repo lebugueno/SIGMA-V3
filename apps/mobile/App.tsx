@@ -19,7 +19,7 @@ import { CameraView, useCameraPermissions } from "expo-camera";
 import NetInfo from "@react-native-community/netinfo";
 import * as SecureStore from "expo-secure-store";
 import { hasPermission } from "@sigma/shared";
-import type { Anomaly, WorkOrder } from "@sigma/shared";
+import type { Anomaly, UserRole, WorkOrder } from "@sigma/shared";
 import type { AuthResponse } from "@sigma/api-client";
 import { api } from "./src/api";
 import {
@@ -33,6 +33,13 @@ type AssetRow = CachedCatalogAsset & {
   asset_code: string;
   marca?: string;
   modelo?: string;
+};
+
+const roleNames: Record<UserRole, string> = {
+  TECNICO: "Técnico",
+  SUPERVISOR: "Supervisor",
+  BODEGA: "Bodega",
+  GERENCIA: "Gerencia"
 };
 
 function toAssetRow(asset: CachedCatalogAsset): AssetRow {
@@ -213,6 +220,20 @@ export default function App() {
     await deleteSessionValue("sigma.jwt");
     await deleteSessionValue("sigma.user");
     setSession(null);
+    setScreen("assets");
+    setAssets([]);
+    setPendingCount(0);
+    setPendingItems([]);
+    setOrders([]);
+    setSelectedOrderId(null);
+    setClosingNote("");
+    setSelectedAsset(null);
+    setDescription("");
+    setSeverity("MEDIA");
+    setPhotoUri("");
+    setScanning(false);
+    setCopilotPrompt("");
+    setCopilotAnswer("");
   }
 
   async function attachPhoto() {
@@ -235,7 +256,12 @@ export default function App() {
   }
 
   async function saveAnomaly() {
-    if (!session || !selectedAsset || !description.trim()) return;
+    if (
+      !session ||
+      !canCreateAnomaly ||
+      !selectedAsset ||
+      !description.trim()
+    ) return;
     const mutationId = createMutationId();
     const createdAt = new Date().toISOString();
     setBusy(true);
@@ -317,6 +343,14 @@ export default function App() {
   }
 
   function onQrScanned(data: string) {
+    if (!canCreateAnomaly) {
+      setScanning(false);
+      Alert.alert(
+        "Acceso restringido",
+        "Tu rol no tiene permiso para crear reportes de anomalías."
+      );
+      return;
+    }
     const found = assets.find(
       (asset) => asset.qr_code === data || asset.asset_code === data
     );
@@ -330,7 +364,11 @@ export default function App() {
   }
 
   async function advanceWorkOrder(order: WorkOrder) {
-    if (!session) return;
+    if (
+      !session ||
+      !hasPermission(session.role, "workOrders", "update") ||
+      order.assigned_to !== session.userId
+    ) return;
     const status = order.status === "ASIGNADA" ? "EN_PROGRESO" : "CERRADA";
     const note = closingNote.trim();
     if (status === "CERRADA" && !note) {
@@ -420,12 +458,12 @@ export default function App() {
       ) : (
         <>
           <View style={styles.header}>
-            <View><Text style={styles.headerTitle}>SIGMA <Text style={styles.headerSub}>TERRENO</Text></Text><Text style={styles.headerUser}>{session.nombre} · {session.rol}</Text></View>
+            <View><Text style={styles.headerTitle}>SIGMA <Text style={styles.headerSub}>TERRENO</Text></Text><Text style={styles.headerUser}>{session.nombre} · {roleNames[session.role]}</Text><Text style={styles.headerTenant}>Organización · {session.tenant_id}</Text></View>
             <View style={[styles.networkBadge, online ? styles.online : styles.offline]}><View style={[styles.networkDot, online ? styles.onlineDot : styles.offlineDot]} /><Text style={styles.networkText}>{syncMode === "powersync" ? "POWERSYNC" : online ? "ONLINE · COLA LOCAL" : "OFFLINE"}</Text></View>
           </View>
           <View style={styles.tabs}>
             <TabButton label="Activos / QR" active={screen === "assets"} onPress={() => setScreen("assets")} />
-            <TabButton label="Reportar" active={screen === "report"} onPress={() => setScreen("report")} />
+            {canCreateAnomaly && <TabButton label="Reportar" active={screen === "report"} onPress={() => setScreen("report")} />}
             <TabButton label="Mis OTs" active={screen === "orders"} onPress={() => setScreen("orders")} />
             <TabButton label={`Pendientes (${pendingCount})`} active={screen === "pending"} onPress={() => setScreen("pending")} />
           </View>
@@ -433,19 +471,20 @@ export default function App() {
             {screen === "assets" && (
               <>
                 <View style={styles.sectionTitleRow}><View><Text style={styles.eyebrow}>CATÁLOGO DESCARGADO</Text><Text style={styles.sectionTitle}>Activos industriales</Text></View><Text style={styles.countBadge}>{assets.length}</Text></View>
-                <TouchButton title="Escanear código QR" onPress={async () => { if (!cameraPermission?.granted) { const result = await requestCameraPermission(); if (!result.granted) { Alert.alert("Permiso de cámara denegado", "Puedes elegir el activo manualmente desde el catálogo."); return; } } setScanning(true); }} />
-                <Text style={styles.helper}>Selecciona un activo sincronizado para consultar o reportar una anomalía.</Text>
+                {canCreateAnomaly && <TouchButton title="Escanear código QR" onPress={async () => { if (!cameraPermission?.granted) { const result = await requestCameraPermission(); if (!result.granted) { Alert.alert("Permiso de cámara denegado", "Puedes elegir el activo manualmente desde el catálogo."); return; } } setScanning(true); }} />}
+                <Text style={styles.helper}>{canCreateAnomaly ? "Selecciona un activo sincronizado para reportar una anomalía." : "Catálogo de activos disponible en modo de consulta para tu rol."}</Text>
                 {pendingCount > 0 && <Text style={styles.queueBadge}>COLA OFFLINE · {pendingCount} pendiente{pendingCount === 1 ? "" : "s"}</Text>}
                 <FlatList
                   data={assets}
                   keyExtractor={(item) => item.id}
                   scrollEnabled={false}
                   ListEmptyComponent={<EmptyState text="No hay activos locales. Conéctate para descargar el catálogo." />}
-                  renderItem={({ item }) => <TouchableOpacity style={styles.assetCard} onPress={() => { setSelectedAsset(item); setScreen("report"); }}><View style={styles.assetIcon}><Text style={styles.assetIconText}>⌁</Text></View><View style={styles.assetText}><Text style={styles.assetCode}>{item.codigo} - {item.nombre}</Text><Text style={styles.assetMeta}>{[item.marca, item.modelo].filter(Boolean).join(" · ")}</Text></View><Text style={styles.chevron}>›</Text></TouchableOpacity>}
+                  renderItem={({ item }) => <TouchableOpacity style={styles.assetCard} disabled={!canCreateAnomaly} onPress={() => { if (!canCreateAnomaly) return; setSelectedAsset(item); setScreen("report"); }}><View style={styles.assetIcon}><Text style={styles.assetIconText}>⌁</Text></View><View style={styles.assetText}><Text style={styles.assetCode}>{item.codigo} - {item.nombre}</Text><Text style={styles.assetMeta}>{[item.marca, item.modelo].filter(Boolean).join(" · ")}</Text></View>{canCreateAnomaly && <Text style={styles.chevron}>›</Text>}</TouchableOpacity>}
                 />
               </>
             )}
-            {screen === "report" && (
+            {screen === "report" && !canCreateAnomaly && <EmptyState text="Tu rol no tiene permiso para crear reportes de anomalías." />}
+            {screen === "report" && canCreateAnomaly && (
               <>
                 <Text style={styles.eyebrow}>HU-02 · CAPTURA OFFLINE-FIRST</Text>
                 <Text style={styles.sectionTitle}>Reportar anomalía</Text>
@@ -623,6 +662,7 @@ const styles = StyleSheet.create({
   headerTitle: { color: colors.text, fontSize: 18, fontWeight: "900" },
   headerSub: { color: colors.lime, fontSize: 10, letterSpacing: 1.6 },
   headerUser: { color: colors.muted, fontSize: 10, marginTop: 4 },
+  headerTenant: { color: colors.muted, fontSize: 9, marginTop: 2 },
   networkBadge: {
     minHeight: 34,
     paddingHorizontal: 10,

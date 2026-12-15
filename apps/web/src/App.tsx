@@ -54,6 +54,19 @@ const roleNames: Record<UserRole, string> = {
   GERENCIA: "Gerencia"
 };
 
+const workOrderPriorities: Record<WorkOrder["priority"], string> = {
+  ALTA: "Alta",
+  MEDIA: "Media",
+  BAJA: "Baja"
+};
+
+const workOrderStatuses: Record<WorkOrder["status"], string> = {
+  PENDIENTE: "Pendiente",
+  ASIGNADA: "Asignada",
+  EN_PROGRESO: "En progreso",
+  CERRADA: "Cerrada"
+};
+
 function readStoredUser(): AuthResponse["user"] | null {
   const raw = localStorage.getItem("sigma.user");
   if (!raw) return null;
@@ -252,16 +265,22 @@ function App() {
     });
   }, [messages, copilotBusy]);
 
-  const supervisor = user?.role === "SUPERVISOR";
   const canManageOrders = user ? hasPermission(user.role, "workOrders", "create") : false;
+  const canAssignOrders = user ? hasPermission(user.role, "workOrders", "assign") : false;
   const visibleNav = useMemo(() => {
     const nav: Array<{ id: View; label: string; icon: typeof Activity }> = [
       { id: "overview", label: "Resumen", icon: Activity },
-      { id: "anomalies", label: "Anomalías", icon: AlertTriangle },
-      { id: "workOrders", label: "Órdenes de trabajo", icon: ClipboardList }
+      { id: "anomalies", label: "Anomalías", icon: AlertTriangle }
     ];
-    if (user?.role === "BODEGA") nav.push({ id: "inventory", label: "Repuestos", icon: Package });
-    if (user?.role === "GERENCIA") nav.push({ id: "analytics", label: "KPIs MTTR", icon: Activity });
+    if (user && hasPermission(user.role, "workOrders", "read")) {
+      nav.push({ id: "workOrders", label: "Órdenes de trabajo", icon: ClipboardList });
+    }
+    if (user && hasPermission(user.role, "inventory", "read")) {
+      nav.push({ id: "inventory", label: "Repuestos", icon: Package });
+    }
+    if (user && hasPermission(user.role, "analytics", "read")) {
+      nav.push({ id: "analytics", label: "KPIs MTTR", icon: Activity });
+    }
     return nav;
   }, [user]);
 
@@ -277,7 +296,7 @@ function App() {
       if (hasPermission(user.role, "workOrders", "read")) {
         setWorkOrders(await api.listWorkOrders());
       }
-      if (user.role === "SUPERVISOR") {
+      if (hasPermission(user.role, "workOrders", "assign")) {
         setTechnicians(await api.listTechnicians());
       }
     } catch (requestError) {
@@ -295,6 +314,22 @@ function App() {
     api.setToken(result.token);
     localStorage.setItem("sigma.token", result.token);
     localStorage.setItem("sigma.user", JSON.stringify(result.user));
+    setAnomalies([]);
+    setAssets([]);
+    setWorkOrders([]);
+    setTechnicians([]);
+    setAudit([]);
+    setAuditFor(null);
+    setCreateOpen(false);
+    setCopilotOpen(false);
+    setCopilotPrompt("");
+    setMessages([
+      createChatMessage(
+        "assistant",
+        `Hola, ${result.user.nombre.split(" ")[0]}. ¿En qué puedo ayudarte con tus operaciones hoy?`
+      )
+    ]);
+    setError("");
     setUser(result.user);
     setView("overview");
   }
@@ -303,14 +338,30 @@ function App() {
     api.setToken(null);
     localStorage.removeItem("sigma.token");
     localStorage.removeItem("sigma.user");
+    setAnomalies([]);
     setAssets([]);
+    setWorkOrders([]);
+    setTechnicians([]);
+    setAudit([]);
+    setAuditFor(null);
+    setCreateOpen(false);
+    setCopilotOpen(false);
+    setCopilotPrompt("");
+    setMessages([]);
+    setError("");
     setUser(null);
   }
 
   function navigate(next: View) {
-    if (next === "workOrders" && user?.role === "TECNICO") {
-      setError("Acceso denegado (403): Técnico no puede gestionar órdenes de trabajo.");
-      window.alert("403 · Acceso denegado. El rol Técnico no puede acceder a la gestión de OTs.");
+    const allowed =
+      user &&
+      (next === "overview" ||
+        (next === "anomalies" && hasPermission(user.role, "anomalies", "read")) ||
+        (next === "workOrders" && hasPermission(user.role, "workOrders", "read")) ||
+        (next === "inventory" && hasPermission(user.role, "inventory", "read")) ||
+        (next === "analytics" && hasPermission(user.role, "analytics", "read")));
+    if (!allowed) {
+      setError("Acceso denegado (403): tu rol no tiene permiso para esta vista.");
       return;
     }
     setError("");
@@ -318,6 +369,15 @@ function App() {
   }
 
   async function updateOrder(id: string, patch: { priority?: WorkOrder["priority"]; status?: WorkOrder["status"]; assigned_to?: string }) {
+    if (
+      !user ||
+      !hasPermission(user.role, "workOrders", "update") ||
+      (patch.assigned_to !== undefined &&
+        !hasPermission(user.role, "workOrders", "assign"))
+    ) {
+      setError("Acceso denegado (403): tu rol no tiene permiso para actualizar esta orden.");
+      return;
+    }
     try {
       await api.updateWorkOrder(id, patch);
       await refresh();
@@ -388,7 +448,6 @@ function App() {
               {id === "anomalies" && openAnomalies.length > 0 && <span className="nav-count">{openAnomalies.length}</span>}
             </button>
           ))}
-          {!canManageOrders && <button className="nav-item muted-nav" onClick={() => navigate("workOrders")}><ShieldAlert size={18} />Gestión de OTs</button>}
         </nav>
         <div className="sidebar-bottom">
           <button className="copilot-launch" onClick={() => setCopilotOpen(true)}><Bot size={19} /><span><b>SIGMA Copilot</b><small>Asistente para {roleNames[user.role]}</small></span></button>
@@ -418,17 +477,17 @@ function App() {
 
           {view === "anomalies" && <><div className="section-heading"><div><p className="eyebrow">HU-02 · REPORTE EN TERRENO</p><h2>{anomalies.length} reportes registrados</h2></div><button className="secondary-button" onClick={() => void refresh()}>Actualizar</button></div><AnomalyList anomalies={anomalies} assets={assets} /></>}
 
-          {view === "workOrders" && supervisor && (
+          {view === "workOrders" && hasPermission(user.role, "workOrders", "read") && (
             <>
-              <div className="section-heading"><div><p className="eyebrow">HU-03 · PLANIFICACIÓN Y SEGUIMIENTO</p><h2>Tablero de ejecución</h2><p className="muted">{workOrders.length} órdenes en tu organización</p></div><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17} />Crear orden</button></div>
+              <div className="section-heading"><div><p className="eyebrow">{canManageOrders ? "HU-03 · PLANIFICACIÓN Y SEGUIMIENTO" : "ÓRDENES DE TRABAJO"}</p><h2>{canManageOrders ? "Tablero de ejecución" : user.role === "TECNICO" ? "Mis órdenes asignadas" : "Órdenes de trabajo"}</h2><p className="muted">{workOrders.length} órdenes disponibles para tu rol</p></div>{canManageOrders && <button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17} />Crear orden</button>}</div>
               <div className="table-card"><div className="table-scroll"><table><thead><tr><th>ORDEN / ACTIVO</th><th>PRIORIDAD</th><th>ESTADO</th><th>TÉCNICO ASIGNADO</th><th>ACTUALIZACIÓN</th></tr></thead><tbody>
-                {workOrders.map((order) => <tr key={order.id}><td><b>{order.title}</b><small>{assetDisplayName(order.asset_id, assets)} · {order.description}</small><button className="audit-link" onClick={() => void showAudit(order.id)}>Ver historial de auditoría</button></td><td><select className={`table-select priority-${order.priority.toLowerCase()}`} aria-label={`Prioridad ${order.title}`} value={order.priority} onChange={(event) => void updateOrder(order.id, { priority: event.target.value as WorkOrder["priority"] })}><option value="ALTA">Alta</option><option value="MEDIA">Media</option><option value="BAJA">Baja</option></select></td><td><select className="table-select" aria-label={`Estado ${order.title}`} value={order.status} onChange={(event) => void updateOrder(order.id, { status: event.target.value as WorkOrder["status"] })}><option value="PENDIENTE">Pendiente</option><option value="ASIGNADA">Asignada</option><option value="EN_PROGRESO">En progreso</option><option value="CERRADA">Cerrada</option></select></td><td><select className="table-select" aria-label={`Técnico ${order.title}`} value={order.assigned_to ?? ""} onChange={(event) => void updateOrder(order.id, { assigned_to: event.target.value })}><option value="">Sin asignar</option>{technicians.map((technician) => <option key={technician.id} value={technician.id}>{technician.nombre}</option>)}</select></td><td>{new Date(order.updated_at).toLocaleDateString("es-CL")}</td></tr>)}
+                {workOrders.map((order) => <tr key={order.id}><td><b>{order.title}</b><small>{assetDisplayName(order.asset_id, assets)} · {order.description}</small>{canManageOrders && <button className="audit-link" onClick={() => void showAudit(order.id)}>Ver historial de auditoría</button>}</td><td>{canManageOrders ? <select className={`table-select priority-${order.priority.toLowerCase()}`} aria-label={`Prioridad ${order.title}`} value={order.priority} onChange={(event) => void updateOrder(order.id, { priority: event.target.value as WorkOrder["priority"] })}><option value="ALTA">Alta</option><option value="MEDIA">Media</option><option value="BAJA">Baja</option></select> : workOrderPriorities[order.priority]}</td><td>{canManageOrders ? <select className="table-select" aria-label={`Estado ${order.title}`} value={order.status} onChange={(event) => void updateOrder(order.id, { status: event.target.value as WorkOrder["status"] })}><option value="PENDIENTE">Pendiente</option><option value="ASIGNADA">Asignada</option><option value="EN_PROGRESO">En progreso</option><option value="CERRADA">Cerrada</option></select> : workOrderStatuses[order.status]}</td><td>{canAssignOrders ? <select className="table-select" aria-label={`Técnico ${order.title}`} value={order.assigned_to ?? ""} onChange={(event) => void updateOrder(order.id, { assigned_to: event.target.value })}><option value="">Sin asignar</option>{technicians.map((technician) => <option key={technician.id} value={technician.id}>{technician.nombre}</option>)}</select> : order.assigned_to ? "Asignada" : "Sin asignar"}</td><td>{new Date(order.updated_at).toLocaleDateString("es-CL")}</td></tr>)}
                 {workOrders.length === 0 && <tr><td colSpan={5} className="empty-row">Aún no hay órdenes de trabajo.</td></tr>}
               </tbody></table></div></div>
             </>
           )}
 
-          {view === "workOrders" && !supervisor && <div className="denied-card"><ShieldAlert size={28} /><h2>Acceso denegado · 403</h2><p>El rol Técnico puede consultar sus órdenes asignadas, pero no gestionar, asignar ni priorizar órdenes de trabajo.</p></div>}
+          {view === "workOrders" && !hasPermission(user.role, "workOrders", "read") && <div className="denied-card"><ShieldAlert size={28} /><h2>Acceso denegado · 403</h2><p>Tu rol no tiene permiso para consultar órdenes de trabajo.</p></div>}
 
           {view === "inventory" && <Placeholder icon={Package} title="Gestión de repuestos" copy="Espacio de Bodega reservado para niveles de stock, compatibilidad de repuestos y movimientos de inventario." />}
           {view === "analytics" && <Placeholder icon={Activity} title="KPIs de mantenimiento" copy="Espacio de Gerencia reservado para MTTR, MTBF, confiabilidad y tendencias de mantenimiento." />}

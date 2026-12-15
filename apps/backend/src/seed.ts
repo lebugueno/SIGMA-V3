@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import {
@@ -49,9 +48,7 @@ const assets = [
 ] as const;
 
 async function seed(): Promise<void> {
-  if (!env.SEED_PASSWORD) {
-    throw new Error("Define SEED_PASSWORD (mínimo 12 caracteres) para ejecutar el seed");
-  }
+  const seedPassword = process.env.SEED_PASSWORD || "Sigma2026!Demo";
   await mongoose.connect(env.MONGODB_URI);
   await initializeMongoIndexes();
   await OrganizationModel.updateOne(
@@ -73,11 +70,8 @@ async function seed(): Promise<void> {
     { upsert: true }
   );
 
+  const password_hash = await bcrypt.hash(seedPassword, 12);
   for (const user of roles) {
-    const password = createHmac("sha256", env.SEED_PASSWORD)
-      .update(`sigma-demo:${user.role}:${user.email}`)
-      .digest("base64url");
-    const password_hash = await bcrypt.hash(password, 12);
     await UserModel.updateOne(
       { tenant_id: tenantId, email: user.email },
       {
@@ -106,13 +100,13 @@ async function seed(): Promise<void> {
     );
   }
   console.log(`Seed SIGMA listo (idempotente) · tenant ${tenantId}`);
-  console.log("Credenciales demo (deterministas desde SEED_PASSWORD):");
-  for (const user of roles) {
-    const password = createHmac("sha256", env.SEED_PASSWORD)
-      .update(`sigma-demo:${user.role}:${user.email}`)
-      .digest("base64url");
-    console.log(`  ${user.role}: ${user.email} / ${password}`);
-  }
+  console.table(
+    roles.map((user) => ({
+      Rol: user.role,
+      Correo: user.email,
+      Contraseña: seedPassword
+    }))
+  );
   console.log("Códigos QR de activos:");
   for (const asset of assets) console.log(`  ${asset.asset_code}: ${asset.qr_code}`);
 }

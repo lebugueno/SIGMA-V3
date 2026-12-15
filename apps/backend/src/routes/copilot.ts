@@ -8,6 +8,7 @@ import { z } from "zod";
 import { requireAuth } from "../middleware/auth.js";
 import { HttpError } from "../middleware/errors.js";
 import { validateBody } from "../middleware/validate.js";
+import { env } from "../config/env.js";
 
 const CopilotRequestSchema = z.object({
   prompt: z.string().trim().min(1).max(4000),
@@ -257,32 +258,16 @@ copilotRouter.post(
       workOrdersCount
     };
 
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    const googleEndpoint = apiKey?.startsWith("AQ.")
-      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`
-      : apiKey?.startsWith("AIza")
-        ? `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`
-        : undefined;
-    if (!apiKey || !googleEndpoint) {
-      if (apiKey) {
-        console.error("Prefijo de GEMINI_API_KEY no reconocido para Google Gemini");
-      }
-      res.json({
-        response: fallbackResponse(user.role, tenantContext),
-        role: user.rol,
-        source: "fallback",
-        tenantContext: {
-          tenant_id: tenantId,
-          assets_count: assetsCount,
-          anomalies_count: anomaliesCount,
-          work_orders_count: workOrdersCount
-        }
-      });
-      return;
+    const apiKey = env.GEMINI_API_KEY;
+    if (!apiKey) {
+      throw new HttpError(503, "GEMINI_API_KEY no está configurada");
     }
-
+    const googleEndpoint =
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+    let response: Response;
+    let responseBody: string;
     try {
-      const response = await fetch(googleEndpoint, {
+      response = await fetch(googleEndpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         signal: AbortSignal.timeout(20_000),
@@ -307,62 +292,7 @@ copilotRouter.post(
           generationConfig: { temperature: 0.3, maxOutputTokens: 700 }
         })
       });
-      const responseBody = await response.text();
-      if (response.status !== 200) {
-        console.error("Fallo de proveedor Gemini", {
-          status: response.status,
-          body: responseBody
-        });
-        res.json({
-          response: fallbackResponse(user.role, tenantContext),
-          role: user.rol,
-          source: "fallback",
-          tenantContext: {
-            tenant_id: tenantId,
-            assets_count: assetsCount,
-            anomalies_count: anomaliesCount,
-            work_orders_count: workOrdersCount
-          }
-        });
-        return;
-      }
-      const result: unknown = JSON.parse(responseBody);
-      const generatedText =
-        typeof result === "object" &&
-        result !== null &&
-        "candidates" in result &&
-        Array.isArray(result.candidates) &&
-        typeof result.candidates[0] === "object" &&
-        result.candidates[0] !== null &&
-        "content" in result.candidates[0] &&
-        typeof result.candidates[0].content === "object" &&
-        result.candidates[0].content !== null &&
-        "parts" in result.candidates[0].content &&
-        Array.isArray(result.candidates[0].content.parts)
-          ? result.candidates[0].content.parts
-              .map((part: unknown) =>
-                typeof part === "object" &&
-                part !== null &&
-                "text" in part &&
-                typeof part.text === "string"
-                  ? part.text
-                  : ""
-              )
-              .join("")
-          : "";
-      const text = cleanAssistantResponse(generatedText);
-      if (!text) throw new Error("Gemini devolvió una respuesta vacía");
-      res.json({
-        response: text,
-        role: user.rol,
-        source: "gemini",
-        tenantContext: {
-          tenant_id: tenantId,
-          assets_count: assetsCount,
-          anomalies_count: anomaliesCount,
-          work_orders_count: workOrdersCount
-        }
-      });
+      responseBody = await response.text();
     } catch (error) {
       console.error("Error al contactar a Google Gemini", {
         status: null,
@@ -379,6 +309,64 @@ copilotRouter.post(
           work_orders_count: workOrdersCount
         }
       });
+      return;
     }
+
+    if (response.status !== 200) {
+      console.error("Fallo de proveedor Gemini", {
+        status: response.status,
+        body: responseBody
+      });
+      res.json({
+        response: fallbackResponse(user.role, tenantContext),
+        role: user.rol,
+        source: "fallback",
+        tenantContext: {
+          tenant_id: tenantId,
+          assets_count: assetsCount,
+          anomalies_count: anomaliesCount,
+          work_orders_count: workOrdersCount
+        }
+      });
+      return;
+    }
+
+    const result: unknown = JSON.parse(responseBody);
+    const generatedText =
+      typeof result === "object" &&
+      result !== null &&
+      "candidates" in result &&
+      Array.isArray(result.candidates) &&
+      typeof result.candidates[0] === "object" &&
+      result.candidates[0] !== null &&
+      "content" in result.candidates[0] &&
+      typeof result.candidates[0].content === "object" &&
+      result.candidates[0].content !== null &&
+      "parts" in result.candidates[0].content &&
+      Array.isArray(result.candidates[0].content.parts)
+        ? result.candidates[0].content.parts
+            .map((part: unknown) =>
+              typeof part === "object" &&
+              part !== null &&
+              "text" in part &&
+              typeof part.text === "string"
+                ? part.text
+                : ""
+            )
+            .join("")
+        : "";
+    const text = cleanAssistantResponse(generatedText);
+    if (!text) throw new Error("Gemini devolvió una respuesta vacía");
+    res.json({
+      response: text,
+      role: user.rol,
+      source: "gemini",
+      tenantContext: {
+        tenant_id: tenantId,
+        assets_count: assetsCount,
+        anomalies_count: anomaliesCount,
+        work_orders_count: workOrdersCount
+      }
+    });
   }
 );

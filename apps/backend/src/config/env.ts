@@ -18,7 +18,7 @@ const EnvironmentSchema = z.object({
   ),
   GEMINI_API_KEY: z.preprocess(
     (value) => (value === "" ? undefined : value),
-    z.string().min(1).optional()
+    z.string().trim().min(1).optional()
   ),
   CORS_ORIGIN: z.string().default(
     "http://localhost:5173,http://localhost:8081"

@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "expo start --dev-client",
     "build": "expo export --platform all",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "eas-build-post-install": "cd ../.. && pnpm --filter @sigma/shared build && pnpm --filter @sigma/api-client build && pnpm --filter @sigma/db-sync build"
   },
   "dependencies": {
     "@babel/runtime": "^8.1.2",

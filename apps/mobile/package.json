@@ -20,6 +20,7 @@
     "@sigma/api-client": "workspace:*",
     "@sigma/shared": "workspace:*",
     "expo": "~52.0.49",
+    "expo-asset": "~11.0.5",
     "expo-camera": "~16.0.18",
     "expo-dev-client": "~5.0.20",
     "expo-image-manipulator": "~13.0.6",
